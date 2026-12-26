@@ -2,8 +2,8 @@
 
 A 60-second vertical cinema short (`9:16`, `1080×1920`, `30 fps`, **`-14.2 LUFS` / `-1.6 dBTP`**) built with the `living-story-cinema-master` pipeline.
 
-> **[▶ Watch / Download `vagabond_cinema_master.mp4` (54.9 MB) — Release `v1.0.0`](https://github.com/bassemsaeed/vagabond-cinema-test/releases/download/v1.0.0/vagabond_cinema_master.mp4)**  
-> *(Or open the [Releases page](https://github.com/bassemsaeed/vagabond-cinema-test/releases/tag/v1.0.0).)*
+> **[▶ Watch / Download `vagabond_cinema_master.mp4` (54.9 MB) — Release `v1.0.0`](https://github.com/bassemsaeed/vagabond-cinema-test/raw/main/out/vagabond_cinema_master.mp4)**  
+> *(Or open [`out/vagabond_cinema_master.mp4`](out/vagabond_cinema_master.mp4) directly on GitHub.)*
 
 ---
 

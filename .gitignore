@@ -1,4 +1,4 @@
-out/*.mp4
+# out/*.mp4 committed for direct GitHub preview/download (54.9 MB < 100 MB limit)
 assets/audio/*.wav
 assets/audio/*.mp3
 assets/fonts/*.ttf
