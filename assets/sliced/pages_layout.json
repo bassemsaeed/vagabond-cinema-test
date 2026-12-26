@@ -1,0 +1,107 @@
+{
+  "pages": {
+    "page_sekigahara": {
+      "image": "assets/sliced/page_sekigahara_graded.png",
+      "width": 1080,
+      "height": 1920,
+      "panels": [
+        {
+          "index": 1,
+          "x": 549,
+          "y": 0,
+          "w": 531,
+          "h": 740,
+          "cx": 814.5,
+          "cy": 370.0
+        },
+        {
+          "index": 2,
+          "x": 32,
+          "y": 146,
+          "w": 508,
+          "h": 594,
+          "cx": 286.0,
+          "cy": 443.0
+        },
+        {
+          "index": 3,
+          "x": 32,
+          "y": 772,
+          "w": 1048,
+          "h": 511,
+          "cx": 556.0,
+          "cy": 1027.5
+        },
+        {
+          "index": 4,
+          "x": 33,
+          "y": 1307,
+          "w": 1047,
+          "h": 613,
+          "cx": 556.5,
+          "cy": 1613.5
+        }
+      ]
+    },
+    "page_kyoto_duel": {
+      "image": "assets/sliced/page_kyoto_duel_graded.png",
+      "width": 1080,
+      "height": 1920,
+      "panels": [
+        {
+          "index": 1,
+          "x": 31,
+          "y": 145,
+          "w": 1049,
+          "h": 585,
+          "cx": 555.5,
+          "cy": 437.5
+        },
+        {
+          "index": 2,
+          "x": 30,
+          "y": 762,
+          "w": 1050,
+          "h": 447,
+          "cx": 555.0,
+          "cy": 985.5
+        },
+        {
+          "index": 3,
+          "x": 30,
+          "y": 1242,
+          "w": 1050,
+          "h": 540,
+          "cx": 555.0,
+          "cy": 1512.0
+        }
+      ]
+    }
+  },
+  "heroes": {
+    "hero_musashi_eyes": {
+      "fg": "assets/sliced/hero_musashi_eyes_fg.png",
+      "bg": "assets/sliced/hero_musashi_eyes_bg.png",
+      "full": "assets/sliced/hero_musashi_eyes_full.png",
+      "coverage_pct": 67.2
+    },
+    "hero_ronin_walk": {
+      "fg": "assets/sliced/hero_ronin_walk_fg.png",
+      "bg": "assets/sliced/hero_ronin_walk_bg.png",
+      "full": "assets/sliced/hero_ronin_walk_full.png",
+      "coverage_pct": 12.1
+    },
+    "hero_strike_pose": {
+      "fg": "assets/sliced/hero_strike_pose_fg.png",
+      "bg": "assets/sliced/hero_strike_pose_bg.png",
+      "full": "assets/sliced/hero_strike_pose_full.png",
+      "coverage_pct": 24.0
+    },
+    "hero_stillness_final": {
+      "fg": "assets/sliced/hero_stillness_final_fg.png",
+      "bg": "assets/sliced/hero_stillness_final_bg.png",
+      "full": "assets/sliced/hero_stillness_final_full.png",
+      "coverage_pct": 42.6
+    }
+  }
+}

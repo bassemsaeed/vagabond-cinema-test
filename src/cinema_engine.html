@@ -1,0 +1,1362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>The Weight of Stillness — Vagabond Cinema Engine</title>
+<style>
+  @font-face {
+    font-family: 'ShipporiMincho';
+    src: url('../assets/fonts/ShipporiMincho-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'ShipporiMincho';
+    src: url('../assets/fonts/ShipporiMincho-ExtraBold.ttf') format('truetype');
+    font-weight: 800;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'Inter';
+    src: url('../assets/fonts/Inter.ttf') format('truetype');
+    font-weight: 100 900;
+    font-style: normal;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1080px; height: 1920px; overflow: hidden; background: #11100E; }
+  canvas { display: block; width: 1080px; height: 1920px; }
+</style>
+</head>
+<body>
+<canvas id="stage" width="1080" height="1920"></canvas>
+<script>
+const W = 1080, H = 1920, FPS = 30, DURATION = 60.0;
+const INK = '#11100E';
+const INK_MID = '#3A352E';
+const PAPER = '#E8E1D1';
+const PAPER_SH = '#C8BEA7';
+const CRIMSON = '#B8201E';
+
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d', { alpha: false });
+
+// Offscreen scratch canvases for transitions, rack-focus blur, grain, and slash splits
+const bufA = document.createElement('canvas'); bufA.width = W; bufA.height = H;
+const ctxA = bufA.getContext('2d');
+const bufB = document.createElement('canvas'); bufB.width = W; bufB.height = H;
+const ctxB = bufB.getContext('2d');
+const grainCanvas = document.createElement('canvas'); grainCanvas.width = 256; grainCanvas.height = 256;
+const gCtx = grainCanvas.getContext('2d');
+const fiberCanvas = document.createElement('canvas'); fiberCanvas.width = W; fiberCanvas.height = H;
+const fCtx = fiberCanvas.getContext('2d');
+
+const ASSETS = {};
+let LAYOUT = null;
+let ENV = null;
+let BEATS = [];
+
+// Deterministic PRNG for silky zero-flicker procedural visuals
+function mulberry32(a) {
+  return function() {
+    let t = a += 0x6D2B79F5;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Smooth easing curves matching pro cinema speed graphs
+const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const invLerp = (a, b, v) => clamp((v - a) / Math.max(1e-6, b - a));
+const easeOutExpo = t => t >= 1 ? 1 : 1 - Math.pow(2, -10 * t);
+const easeOutQuart = t => 1 - Math.pow(1 - t, 4);
+const easeInOutCubic = t => t < 0.5 ? 4*t*t*t : 1 - Math.pow(-2*t + 2, 3) / 2;
+const easeInOutQuint = t => t < 0.5 ? 16*t*t*t*t*t : 1 - Math.pow(-2*t + 2, 5) / 2;
+const smoothstep = t => t * t * (3 - 2 * t);
+
+// Pre-bake seamless organic washi fiber texture + fine grain tile
+function bakeTextures() {
+  const rng = mulberry32(1645);
+  // Subtle film grain tile
+  const id = gCtx.createImageData(256, 256);
+  for (let i = 0; i < id.data.length; i += 4) {
+    const v = 112 + (rng() - 0.5) * 68;
+    id.data[i] = v; id.data[i+1] = v - 2; id.data[i+2] = v - 6; id.data[i+3] = 255;
+  }
+  gCtx.putImageData(id, 0, 0);
+
+  // Organic delicate washi mulberry fibers
+  fCtx.clearRect(0, 0, W, H);
+  fCtx.strokeStyle = 'rgba(58, 53, 46, 0.055)';
+  for (let i = 0; i < 420; i++) {
+    fCtx.lineWidth = 0.6 + rng() * 1.4;
+    const x = rng() * W, y = rng() * H;
+    const ang = rng() * Math.PI * 2;
+    const len = 18 + rng() * 80;
+    fCtx.beginPath();
+    fCtx.moveTo(x, y);
+    fCtx.quadraticCurveTo(
+      x + Math.cos(ang + 0.3) * len * 0.5,
+      y + Math.sin(ang + 0.3) * len * 0.5,
+      x + Math.cos(ang) * len,
+      y + Math.sin(ang) * len
+    );
+    fCtx.stroke();
+  }
+}
+
+// Pre-baked rain streaks, mist puffs, and shadow-theater geometry
+const RAIN_DROPS = (() => {
+  const r = mulberry32(77);
+  return Array.from({ length: 190 }, () => ({
+    x: r() * W * 1.3 - W * 0.15,
+    y: r() * H,
+    len: 55 + r() * 155,
+    spd: 1450 + r() * 1350,
+    w: 0.7 + r() * 1.7,
+    a: 0.12 + r() * 0.36,
+    layer: r(),
+  }));
+})();
+
+const RIPPLES = (() => {
+  const r = mulberry32(404);
+  return Array.from({ length: 28 }, () => ({
+    x: 80 + r() * (W - 160),
+    y: 120 + r() * (H - 220),
+    period: 1.4 + r() * 2.1,
+    phase: r() * 3.5,
+    maxR: 90 + r() * 210,
+  }));
+})();
+
+const MIST_PUFFS = (() => {
+  const r = mulberry32(99);
+  return Array.from({ length: 16 }, () => ({
+    x: r() * W * 1.4 - W * 0.2,
+    y: 200 + r() * (H - 350),
+    rx: 260 + r() * 380,
+    ry: 80 + r() * 170,
+    spd: 18 + r() * 44,
+    dir: r() > 0.5 ? 1 : -1,
+    a: 0.08 + r() * 0.15,
+  }));
+})();
+
+const PAMPAS_BLADES = (() => {
+  const r = mulberry32(1605);
+  return Array.from({ length: 110 }, () => ({
+    x: -40 + r() * (W + 80),
+    h: 190 + r() * 460,
+    bend: (r() - 0.35) * 180,
+    w: 2.2 + r() * 5.2,
+    phase: r() * Math.PI * 2,
+    spd: 1.2 + r() * 1.7,
+    plume: r() > 0.45,
+  }));
+})();
+
+const SPEARS_BG = (() => {
+  const r = mulberry32(70);
+  return Array.from({ length: 42 }, (_, i) => ({
+    x: 30 + (i / 41) * (W - 60) + (r() - 0.5) * 28,
+    y: 1030 + (r() - 0.5) * 85,
+    scale: 0.45 + r() * 0.42,
+    tilt: (r() - 0.5) * 0.35,
+    hasKatana: r() > 0.32,
+  }));
+})();
+
+function loadImg(url) {
+  return new Promise((res, rej) => {
+    const im = new Image();
+    im.onload = () => res(im);
+    im.onerror = () => rej(new Error('Failed load: ' + url));
+    im.src = url;
+  });
+}
+
+async function init() {
+  bakeTextures();
+  const [layoutRes, envRes, beatsRes] = await Promise.all([
+    fetch('../assets/sliced/pages_layout.json').then(r => r.json()),
+    fetch('../assets/audio/audio_envelope.json').then(r => r.json()),
+    fetch('../assets/audio/beats_raw.json').then(r => r.json()),
+  ]);
+  LAYOUT = layoutRes;
+  ENV = envRes;
+  BEATS = beatsRes;
+
+  const imgs = {
+    page_sekigahara: '../assets/sliced/page_sekigahara_graded.png',
+    page_kyoto_duel: '../assets/sliced/page_kyoto_duel_graded.png',
+    eyes_fg: '../assets/sliced/hero_musashi_eyes_fg.png',
+    eyes_bg: '../assets/sliced/hero_musashi_eyes_bg.png',
+    eyes_full: '../assets/sliced/hero_musashi_eyes_full.png',
+    walk_fg: '../assets/sliced/hero_ronin_walk_fg.png',
+    walk_bg: '../assets/sliced/hero_ronin_walk_bg.png',
+    walk_full: '../assets/sliced/hero_ronin_walk_full.png',
+    strike_fg: '../assets/sliced/hero_strike_pose_fg.png',
+    strike_bg: '../assets/sliced/hero_strike_pose_bg.png',
+    strike_full: '../assets/sliced/hero_strike_pose_full.png',
+    still_fg: '../assets/sliced/hero_stillness_final_fg.png',
+    still_bg: '../assets/sliced/hero_stillness_final_bg.png',
+    still_full: '../assets/sliced/hero_stillness_final_full.png',
+  };
+  await Promise.all(Object.entries(imgs).map(async ([k, u]) => { ASSETS[k] = await loadImg(u); }));
+  await document.fonts.ready;
+
+  // Programmatic Font Lock Verification (Zero Linux fallback!)
+  const loadedFonts = [...document.fonts].filter(f => f.status === 'loaded').map(f => `${f.family}:${f.weight}`);
+  window.__FONT_REPORT__ = loadedFonts;
+  window.__READY__ = true;
+  renderFrame(0.0);
+}
+
+// Helper: sample audio envelope @ time t
+function getAudio(t) {
+  const idx = clamp(Math.floor(t * FPS), 0, ENV.bass.length - 1);
+  return { bass: ENV.bass[idx], rms: ENV.rms[idx] };
+}
+
+// Helper: draw falling rain streaks onto target ctx
+function drawRain(c, t, opts = {}) {
+  const { intensity = 1.0, angle = 0.21, color = 'rgba(232,225,209,', minL = 0, maxL = 1, speedMul = 1.0, freezeFactor = 1.0 } = opts;
+  c.save();
+  const effT = t * speedMul * freezeFactor;
+  for (const d of RAIN_DROPS) {
+    if (d.layer < minL || d.layer > maxL) continue;
+    const x = ((d.x - effT * d.spd * angle) % (W * 1.3) + W * 1.3) % (W * 1.3) - W * 0.15;
+    const y = ((d.y + effT * d.spd) % (H + 240)) - 180;
+    const len = d.len * (0.65 + 0.55 * intensity);
+    c.strokeStyle = `${color}${Math.min(0.68, d.a * intensity)})`;
+    c.lineWidth = d.w;
+    c.beginPath();
+    c.moveTo(x, y);
+    c.lineTo(x - len * angle, y + len);
+    c.stroke();
+  }
+  c.restore();
+}
+
+// Helper: draw organic drifting sumi mist puffs
+function drawMist(c, t, color = 'rgba(232,225,209,', alphaMul = 1.0, yMin = 0, yMax = H) {
+  c.save();
+  for (const m of MIST_PUFFS) {
+    if (m.y < yMin || m.y > yMax) continue;
+    const x = ((m.x + t * m.spd * m.dir) % (W + 700) + (W + 700)) % (W + 700) - 350;
+    const g = c.createRadialGradient(x, m.y, 10, x, m.y, m.rx);
+    g.addColorStop(0, `${color}${m.a * alphaMul})`);
+    g.addColorStop(1, `${color}0)`);
+    c.fillStyle = g;
+    c.beginPath();
+    c.ellipse(x, m.y, m.rx, m.ry, 0, 0, Math.PI * 2);
+    c.fill();
+  }
+  c.restore();
+}
+
+// Helper: draw subtle authentic hanko red stamp seal
+function drawHankoSeal(c, x, y, size, char, alpha = 1.0, rot = -0.05) {
+  c.save();
+  c.globalAlpha = alpha;
+  c.translate(x, y);
+  c.rotate(rot);
+  c.fillStyle = CRIMSON;
+  c.strokeStyle = CRIMSON;
+  c.lineWidth = Math.max(2, size * 0.08);
+  // Hand-carved slightly irregular square
+  const h = size / 2;
+  c.beginPath();
+  c.roundRect(-h, -h, size, size, size * 0.1);
+  c.fill();
+  c.fillStyle = PAPER;
+  c.font = `800 ${Math.round(size * 0.64)}px ShipporiMincho`;
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillText(char, 0, size * 0.04);
+  c.restore();
+}
+
+// === SCENE 1 (0.00 - 2.95s): Vibe Cutaway A — Procedural Rain on Dark Stone Ripples ===
+function sceneRainCutaway(c, t) {
+  // Deep wet obsidian slate wash
+  const bg = c.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#12110F');
+  bg.addColorStop(0.55, '#191714');
+  bg.addColorStop(1, '#0F0E0C');
+  c.fillStyle = bg;
+  c.fillRect(0, 0, W, H);
+
+  // Stronger moody moonlight sheen reflecting off wet dark stone so opening hook pops cleanly
+  const sheen = c.createRadialGradient(W * 0.54, H * 0.36, 50, W * 0.54, H * 0.44, 860);
+  sheen.addColorStop(0, 'rgba(232,225,209,0.40)');
+  sheen.addColorStop(0.42, 'rgba(232,225,209,0.13)');
+  sheen.addColorStop(1, 'rgba(17,16,14,0)');
+  c.fillStyle = sheen;
+  c.fillRect(0, 0, W, H);
+
+  // Perspective-squashed concentric raindrop ripples across the puddle
+  for (const rp of RIPPLES) {
+    const cyc = ((t + rp.phase) % rp.period) / rp.period;
+    const rad = 8 + easeOutQuart(cyc) * rp.maxR;
+    const fade = (1 - cyc) * (1 - cyc) * 0.85;
+    c.save();
+    c.translate(rp.x, rp.y);
+    c.scale(1.0, 0.42);
+    // Outer ring
+    c.strokeStyle = `rgba(232,225,209,${fade})`;
+    c.lineWidth = 2.6 * (1 - cyc * 0.55);
+    c.beginPath();
+    c.arc(0, 0, rad, 0, Math.PI * 2);
+    c.stroke();
+    // Inner echo ring
+    if (cyc > 0.16) {
+      const r2 = rad * 0.62;
+      c.strokeStyle = `rgba(232,225,209,${fade * 0.55})`;
+      c.lineWidth = 1.6;
+      c.beginPath();
+      c.arc(0, 0, r2, 0, Math.PI * 2);
+      c.stroke();
+    }
+    // Tiny specular crown splash at start
+    if (cyc < 0.08) {
+      c.fillStyle = `rgba(232,225,209,${(1 - cyc / 0.08) * 0.85})`;
+      c.beginPath();
+      c.arc(0, -cyc * 90, 4.5, 0, Math.PI * 2);
+      c.fill();
+    }
+    c.restore();
+  }
+
+  // Diagonal rain sheets in two depths
+  drawRain(c, t, { intensity: 0.55, angle: 0.19, color: 'rgba(232,225,209,', minL: 0, maxL: 0.55, speedMul: 0.72 });
+  drawRain(c, t, { intensity: 0.92, angle: 0.22, color: 'rgba(232,225,209,', minL: 0.55, maxL: 1.0, speedMul: 1.05 });
+  drawMist(c, t, 'rgba(232,225,209,', 0.45, 700, H);
+}
+
+// === INFINITE MANGA PAGE CAMERA RIG (Shared by Sekigahara & Kyoto Duel pages!) ===
+function drawInfinitePage(c, pageImg, panels, camX, camY, camZoom, activeIdx, opts = {}) {
+  const { dimOthers = 0.56, lift = 1.028, crimsonGlow = 0, shakeX = 0, shakeY = 0, rot = 0 } = opts;
+  c.fillStyle = PAPER;
+  c.fillRect(0, 0, W, H);
+
+  c.save();
+  c.translate(W / 2 + shakeX, H / 2 + shakeY);
+  c.rotate(rot);
+  c.scale(camZoom, camZoom);
+  c.translate(-camX, -camY);
+
+  // Base full page slightly dimmed to make active panel POP physically in Z-space
+  c.drawImage(pageImg, 0, 0, W, H);
+  if (dimOthers > 0.01) {
+    c.fillStyle = `rgba(17,16,14,${dimOthers})`;
+    c.fillRect(-100, -100, W + 200, H + 200);
+  }
+
+  // Draw active panel lifted forward with realistic paper drop shadow
+  const p = panels[activeIdx];
+  if (p) {
+    c.save();
+    c.translate(p.cx, p.cy);
+    c.scale(lift, lift);
+    c.translate(-p.cx, -p.cy);
+    c.shadowColor = 'rgba(17,16,14,0.72)';
+    c.shadowBlur = 42;
+    c.shadowOffsetY = 14;
+    c.drawImage(pageImg, p.x, p.y, p.w, p.h, p.x, p.y, p.w, p.h);
+    c.shadowColor = 'transparent';
+    // Crisp dark ink border lock
+    c.strokeStyle = INK;
+    c.lineWidth = 4;
+    c.strokeRect(p.x, p.y, p.w, p.h);
+    // Optional restrained selective crimson wash bleed inside active panel
+    if (crimsonGlow > 0.01) {
+      const g = c.createRadialGradient(p.cx, p.cy + p.h * 0.25, 10, p.cx, p.cy + p.h * 0.25, p.w * 0.65);
+      g.addColorStop(0, `rgba(184,32,30,${crimsonGlow * 0.55})`);
+      g.addColorStop(1, 'rgba(184,32,30,0)');
+      c.globalCompositeOperation = 'multiply';
+      c.fillStyle = g;
+      c.fillRect(p.x, p.y, p.w, p.h);
+      c.globalCompositeOperation = 'source-over';
+    }
+    c.restore();
+  }
+  c.restore();
+}
+
+// === SCENE 2 (2.45 - 8.95s): Infinite Manga Page #1 — Sekigahara ===
+function scenePageSekigahara(c, t) {
+  const ps = LAYOUT.pages.page_sekigahara.panels;
+  // Panel coordinates: P0=mud rain, P1=hands on hilt, P2=eyes, P3=battlefield
+  let cx, cy, z, activeIdx, crimson = 0, rot = 0;
+
+  if (t < 5.30) {
+    // Hold/glide tightly on P0 (mud ripples) — seamless match-cut from Rain Cutaway!
+    const u = easeInOutCubic(invLerp(2.45, 5.30, t));
+    cx = lerp(ps[0].cx + 25, ps[0].cx - 10, u);
+    cy = lerp(ps[0].cy + 40, ps[0].cy - 10, u);
+    z = lerp(2.15, 2.02, u);
+    activeIdx = 0;
+  } else if (t < 7.15) {
+    // Crisp R-to-L gutter whip-pan from P0 -> P1 (trembling hands gripping hilt)
+    const whip = easeOutExpo(invLerp(5.30, 5.95, t));
+    cx = lerp(ps[0].cx - 10, ps[1].cx, whip);
+    cy = lerp(ps[0].cy - 10, ps[1].cy, whip);
+    z = lerp(2.02, 2.48, whip);
+    activeIdx = whip < 0.35 ? 0 : 1;
+    // Restrained crimson bleed on "blood" (~6.4s - 7.15s)
+    crimson = smoothstep(invLerp(6.25, 6.95, t)) * 0.72;
+    rot = lerp(0, -0.015, whip);
+  } else {
+    // Smooth wide scale reveal pulling back over P3 battlefield!
+    const u = easeInOutCubic(invLerp(7.15, 8.95, t));
+    cx = lerp(ps[1].cx, ps[3].cx, u);
+    cy = lerp(ps[1].cy, ps[3].cy - 180, u);
+    z = lerp(2.28, 1.38, u);
+    activeIdx = u < 0.32 ? 1 : 3;
+    crimson = (1 - u) * 0.32;
+    rot = lerp(-0.015, 0, u);
+  }
+
+  // Clamp camera bounds so page NEVER shows black dead margins outside 9:16 frame
+  const halfW = W / (2 * z), halfH = H / (2 * z);
+  cx = clamp(cx, halfW - 12, W - halfW + 12);
+  cy = clamp(cy, halfH - 12, H - halfH + 12);
+
+  drawInfinitePage(c, ASSETS.page_sekigahara, ps, cx, cy, z, activeIdx, {
+    dimOthers: 0.54,
+    lift: 1.022,
+    crimsonGlow: crimson,
+    rot,
+  });
+  drawRain(c, t, { intensity: 0.38, angle: 0.21, color: 'rgba(232,225,209,', minL: 0.45, maxL: 1.0 });
+}
+
+// === SCENE 3 (8.85 - 14.10s): 2.5D Hero #1 — Musashi Eyes (Rack Focus + Behind-Character Kanji) ===
+function sceneHeroEyes(c, t) {
+  const u = invLerp(8.85, 14.10, t);
+  const bgScale = lerp(1.06, 1.13, easeInOutCubic(u));
+  const fgScale = lerp(1.08, 1.21, easeInOutCubic(u));
+  const breath = Math.sin(t * 2.15) * 4.5;
+
+  // Background sky drifts slower (genuine depth!)
+  c.save();
+  c.fillStyle = PAPER;
+  c.fillRect(0, 0, W, H);
+  // Subtle optical rack-focus blur on background sky while FG snaps sharp on "Takezo" (~9.6s)
+  const focusSnap = easeOutExpo(invLerp(9.05, 9.95, t));
+  c.filter = `blur(${(3.2 * focusSnap + 1.5).toFixed(1)}px)`;
+  c.translate(W / 2 - u * 18, H / 2 - u * 10);
+  c.scale(bgScale, bgScale);
+  c.drawImage(ASSETS.eyes_bg, -W / 2, -H / 2, W, H);
+  c.filter = 'none';
+  c.restore();
+
+  // Midground depth-sorted rain & swirling mist BEHIND Musashi!
+  drawMist(c, t, 'rgba(232,225,209,', 0.62, 100, H);
+  drawRain(c, t, { intensity: 0.55, angle: 0.23, color: 'rgba(17,16,14,', minL: 0, maxL: 0.45, speedMul: 0.68 });
+
+  // Behind-character oversized calligraphy kanji `鬼` (Beast) with subtle 11fps ink-boil jitter!
+  const kAlpha = smoothstep(invLerp(10.2, 11.1, t)) * (1 - smoothstep(invLerp(13.1, 13.95, t))) * 0.42;
+  if (kAlpha > 0.01) {
+    const boilSeed = Math.floor(t * 11);
+    const jx = (Math.sin(boilSeed * 12.9) * 3.5);
+    const jy = (Math.cos(boilSeed * 7.3) * 3.5);
+    c.save();
+    c.globalAlpha = kAlpha;
+    c.fillStyle = CRIMSON;
+    c.font = '800 680px ShipporiMincho';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText('鬼', W * 0.74 + jx, H * 0.27 + jy);
+    c.restore();
+  }
+
+  // Foreground segmented Musashi (FG shifts MORE & snaps razor-sharp!)
+  c.save();
+  const fgBlur = (1 - focusSnap) * 4.5;
+  if (fgBlur > 0.2) c.filter = `blur(${fgBlur.toFixed(1)}px)`;
+  c.translate(W / 2 + u * 26, H / 2 + breath - u * 18);
+  c.scale(fgScale, fgScale);
+  c.drawImage(ASSETS.eyes_fg, -W / 2, -H / 2, W, H);
+  c.filter = 'none';
+  c.restore();
+
+  // Foreground fine diagonal rain passing IN FRONT of his face
+  drawRain(c, t, { intensity: 0.48, angle: 0.24, color: 'rgba(232,225,209,', minL: 0.72, maxL: 1.0, speedMul: 1.15 });
+}
+
+// === SCENE 4 (14.05 - 19.15s): 2.5D Hero #2 — Wandering Ronin Walking West ===
+function sceneHeroWalk(c, t) {
+  const u = invLerp(14.05, 19.15, t);
+  const bgScale = lerp(1.05, 1.11, easeInOutCubic(u));
+  const fgScale = lerp(1.05, 1.17, easeInOutCubic(u));
+  const strideY = Math.sin(t * 2.8) * 3.8;
+
+  c.save();
+  c.fillStyle = PAPER;
+  c.fillRect(0, 0, W, H);
+  c.translate(W / 2 + u * 18, H / 2 + u * 12);
+  c.scale(bgScale, bgScale);
+  c.drawImage(ASSETS.walk_bg, -W / 2, -H / 2, W, H);
+  c.restore();
+
+  // Depth-sorted drifting mountain mist passing BETWEEN peaks and ronin!
+  drawMist(c, t, 'rgba(232,225,209,', 0.92, 420, 1280);
+
+  // Foreground ronin gliding forward toward misty peaks
+  c.save();
+  c.translate(W / 2 - u * 16, H / 2 + strideY - u * 24);
+  c.scale(fgScale, fgScale);
+  c.drawImage(ASSETS.walk_fg, -W / 2, -H / 2, W, H);
+  c.restore();
+
+  drawMist(c, t * 1.4, 'rgba(232,225,209,', 0.35, 1200, H);
+}
+
+// === SCENE 5 (19.05 - 22.25s): Vibe Cutaway B — Organic Sumi-e Ink Bloom in Water ===
+function sceneInkBloom(c, t) {
+  const u = invLerp(19.05, 22.25, t);
+  c.fillStyle = PAPER;
+  c.fillRect(0, 0, W, H);
+
+  // Layered multi-lobe organic ink blossom blooming outwards from center
+  const cx = W * 0.5, cy = H * 0.48;
+  const maxR = easeOutExpo(clamp(u * 1.12)) * 780;
+
+  for (let layer = 0; layer < 4; layer++) {
+    const rBase = maxR * (1.0 - layer * 0.19);
+    const alpha = layer === 0 ? 0.18 : layer === 1 ? 0.34 : layer === 2 ? 0.58 : 0.88;
+    c.save();
+    c.translate(cx, cy);
+    c.beginPath();
+    const steps = 120;
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const wobble =
+        Math.sin(a * 5 + layer * 1.4 + t * 0.7) * 0.16 +
+        Math.sin(a * 11 - layer * 2.1 + t * 0.4) * 0.08 +
+        Math.sin(a * 19 + layer * 0.9) * 0.04;
+      const rad = Math.max(2, rBase * (1 + wobble));
+      const x = Math.cos(a) * rad, y = Math.sin(a) * rad * 1.18;
+      if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
+    }
+    c.closePath();
+    const grad = c.createRadialGradient(0, 0, rBase * 0.15, 0, 0, rBase * 1.2);
+    if (layer === 3) {
+      grad.addColorStop(0, `rgba(17,16,14,${alpha})`);
+      grad.addColorStop(0.75, `rgba(28,25,21,${alpha * 0.92})`);
+      grad.addColorStop(1, 'rgba(17,16,14,0)');
+    } else {
+      grad.addColorStop(0, `rgba(42,38,32,${alpha * 0.65})`);
+      grad.addColorStop(0.82, `rgba(24,22,19,${alpha})`);
+      grad.addColorStop(1, 'rgba(17,16,14,0)');
+    }
+    c.fillStyle = grad;
+    c.fill();
+    c.restore();
+  }
+
+  // Expressive radial sumi-e ink splatter droplets soaking outside main blossom
+  const splatRng = mulberry32(1612);
+  c.save();
+  for (let i = 0; i < 64; i++) {
+    const ang = splatRng() * Math.PI * 2;
+    const dist = maxR * (0.68 + splatRng() * 0.56);
+    const sx = cx + Math.cos(ang) * dist;
+    const sy = cy + Math.sin(ang) * dist * 1.15;
+    const sr = (2 + splatRng() * 14) * easeOutQuart(clamp(u * 1.3));
+    c.fillStyle = `rgba(17,16,14,${(0.32 + splatRng() * 0.52) * clamp(u * 1.4)})`;
+    c.beginPath(); c.arc(sx, sy, sr, 0, Math.PI * 2); c.fill();
+  }
+  c.restore();
+
+  // Tiny crimson hanko ring bleeding subtly inside the dark heart
+  const ringA = smoothstep(invLerp(0.18, 0.55, u)) * 0.42;
+  c.save();
+  c.strokeStyle = `rgba(184,32,30,${ringA})`;
+  c.lineWidth = 3.5;
+  c.beginPath();
+  c.arc(cx, cy, lerp(40, 265, easeOutQuart(u)), 0, Math.PI * 2);
+  c.stroke();
+  c.restore();
+
+  // Vertical Japanese title calligraphy emerging inside the ink bloom (`天下無双`)
+  const titleA = smoothstep(invLerp(0.12, 0.48, u));
+  c.save();
+  c.globalAlpha = titleA;
+  c.fillStyle = PAPER;
+  c.font = '800 128px ShipporiMincho';
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  const chars = ['天', '下', '無', '双'];
+  chars.forEach((ch, idx) => {
+    const dy = (idx - 1.5) * 145 + (1 - titleA) * 18;
+    c.fillText(ch, cx, cy - 30 + dy);
+  });
+  c.restore();
+
+  // Subtle paper fibers on top so ink feels soaked into real washi
+  c.save();
+  c.globalAlpha = 0.55;
+  c.drawImage(fiberCanvas, 0, 0);
+  c.restore();
+}
+
+// === SCENE 6 (22.15 - 28.60s): Volumetric 2D Shadow Theater (Flashback) ===
+function sceneShadowTheater(c, t) {
+  const u = invLerp(22.15, 28.60, t);
+  // Lightning flash revealing silhouette army around "killed enough men" (~24.65s)
+  const bolt = Math.exp(-Math.pow((t - 24.72) / 0.14, 2)) + 0.55 * Math.exp(-Math.pow((t - 24.98) / 0.08, 2));
+  const skyLum = Math.round(lerp(24, 212, clamp(bolt * 0.85)));
+
+  // Moody twilight ink gradient sky
+  const sky = c.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, `rgb(${Math.round(skyLum * 0.92)}, ${Math.round(skyLum * 0.88)}, ${Math.round(skyLum * 0.81)})`);
+  sky.addColorStop(0.45, `rgb(${Math.round(lerp(56, 224, bolt * 0.7))}, ${Math.round(lerp(51, 214, bolt * 0.7))}, ${Math.round(lerp(44, 196, bolt * 0.7))})`);
+  sky.addColorStop(0.82, '#1A1815');
+  sky.addColorStop(1, INK);
+  c.fillStyle = sky;
+  c.fillRect(0, 0, W, H);
+
+  // Full moon behind drifting clouds
+  const moonX = W * 0.52 + u * 25, moonY = 470 - u * 18;
+  const moonHalo = c.createRadialGradient(moonX, moonY, 60, moonX, moonY, 560);
+  moonHalo.addColorStop(0, 'rgba(232,225,209,0.92)');
+  moonHalo.addColorStop(0.28, 'rgba(232,225,209,0.34)');
+  moonHalo.addColorStop(1, 'rgba(232,225,209,0)');
+  c.fillStyle = moonHalo;
+  c.beginPath(); c.arc(moonX, moonY, 560, 0, Math.PI * 2); c.fill();
+  c.fillStyle = PAPER;
+  c.beginPath(); c.arc(moonX, moonY, 108, 0, Math.PI * 2); c.fill();
+
+  // Volumetric 2D God-Ray / Moonlight Shafts slicing down diagonally across clouds!
+  c.save();
+  for (let i = 0; i < 6; i++) {
+    const ang = -0.35 + i * 0.14 + Math.sin(t * 0.35 + i) * 0.03;
+    const g = c.createLinearGradient(moonX, moonY, moonX + Math.sin(ang) * 1450, moonY + 1450);
+    g.addColorStop(0, `rgba(232,225,209,${0.12 + bolt * 0.14})`);
+    g.addColorStop(0.65, `rgba(232,225,209,${0.03 + bolt * 0.05})`);
+    g.addColorStop(1, 'rgba(232,225,209,0)');
+    c.fillStyle = g;
+    c.beginPath();
+    c.moveTo(moonX - 24, moonY);
+    c.lineTo(moonX + 24, moonY);
+    c.lineTo(moonX + Math.sin(ang) * 1550 + 180, moonY + 1550);
+    c.lineTo(moonX + Math.sin(ang) * 1550 - 180, moonY + 1550);
+    c.closePath();
+    c.fill();
+  }
+  c.restore();
+
+  // Parallax Mountain Ridge #1 (distant misty wash)
+  c.fillStyle = `rgba(38,34,29,${0.62})`;
+  c.beginPath();
+  c.moveTo(0, H);
+  for (let x = 0; x <= W; x += 24) {
+    const y = 890 + Math.sin(x * 0.0055 + u * 0.4) * 135 + Math.sin(x * 0.014) * 42;
+    c.lineTo(x, y);
+  }
+  c.lineTo(W, H); c.closePath(); c.fill();
+
+  drawMist(c, t * 0.8, 'rgba(232,225,209,', 0.65, 680, 1220);
+
+  // Silhouette enemy swordsmen & spears revealed sharply during lightning bolt!
+  const armyAlpha = 0.25 + clamp(bolt * 0.72);
+  c.save();
+  c.globalAlpha = armyAlpha;
+  c.fillStyle = INK;
+  for (const sp of SPEARS_BG) {
+    const bx = sp.x + Math.sin(t * 0.25) * 4;
+    const by = sp.y;
+    const s = sp.scale;
+    // Spear / raised katana silhouette
+    c.save();
+    c.translate(bx, by);
+    c.rotate(sp.tilt);
+    c.fillRect(-3 * s, -220 * s, 6 * s, 260 * s);
+    // Shoulders & head
+    c.beginPath(); c.arc(0, -10 * s, 20 * s, 0, Math.PI * 2); c.fill();
+    c.beginPath();
+    c.moveTo(-36 * s, 95 * s); c.lineTo(-22 * s, 10 * s);
+    c.lineTo(22 * s, 10 * s); c.lineTo(36 * s, 95 * s); c.closePath(); c.fill();
+    c.restore();
+  }
+  c.restore();
+
+  // Foreground dark ridge + lone ronin silhouette standing quiet amidst the noise
+  c.fillStyle = INK;
+  c.beginPath();
+  c.moveTo(0, H);
+  for (let x = 0; x <= W; x += 24) {
+    const y = 1235 + Math.sin(x * 0.004 - 0.8) * 62 + Math.cos(x * 0.011) * 18;
+    c.lineTo(x, y);
+  }
+  c.lineTo(W, H); c.closePath(); c.fill();
+
+  // Lone samurai silhouette (with torn hair & wooden bokken resting low)
+  const rx = W * 0.50, ry = 1235 + Math.sin(rx * 0.004 - 0.8) * 62;
+  c.save();
+  c.translate(rx, ry);
+  const roninS = lerp(1.0, 1.12, u);
+  c.scale(roninS, roninS);
+  c.fillStyle = INK;
+  // Rim moonlight glow edge on lightning
+  if (bolt > 0.15) {
+    c.shadowColor = `rgba(232,225,209,${bolt * 0.7})`;
+    c.shadowBlur = 18;
+  }
+  // Head + wild ponytail waving in wind
+  c.beginPath(); c.arc(0, -238, 22, 0, Math.PI * 2); c.fill();
+  c.beginPath();
+  c.moveTo(12, -242);
+  c.quadraticCurveTo(56 + Math.sin(t * 4.2) * 10, -252, 86 + Math.sin(t * 4.8) * 14, -222);
+  c.quadraticCurveTo(52, -228, 12, -230);
+  c.closePath(); c.fill();
+  // Cloak & hakama torso silhouette
+  c.beginPath();
+  c.moveTo(-18, -214); c.lineTo(20, -214);
+  c.lineTo(54 + Math.sin(t * 3.1) * 5, -135);
+  c.lineTo(62 + Math.sin(t * 3.5) * 9, 8);
+  c.lineTo(-56 + Math.sin(t * 2.9) * 4, 8);
+  c.lineTo(-48, -142);
+  c.closePath(); c.fill();
+  // Diagonal bokken sword hanging calmly down
+  c.save(); c.translate(-32, -132); c.rotate(0.62);
+  c.fillRect(-4, 0, 8, 215);
+  c.restore();
+  c.restore();
+
+  // Foreground swaying pampas grass silhouettes framing bottom third
+  c.save();
+  for (const b of PAMPAS_BLADES) {
+    const sway = Math.sin(t * b.spd + b.phase) * 34;
+    const x0 = b.x, y0 = H + 20;
+    const x1 = x0 + b.bend * 0.45 + sway * 0.5, y1 = y0 - b.h * 0.55;
+    const x2 = x0 + b.bend + sway, y2 = y0 - b.h;
+    c.strokeStyle = INK;
+    c.lineWidth = b.w;
+    c.beginPath(); c.moveTo(x0, y0); c.quadraticCurveTo(x1, y1, x2, y2); c.stroke();
+    if (b.plume) {
+      c.strokeStyle = `rgba(232,225,209,${0.28 + bolt * 0.35})`;
+      c.lineWidth = b.w * 2.1;
+      c.beginPath(); c.moveTo(lerp(x1, x2, 0.55), lerp(y1, y2, 0.55)); c.lineTo(x2, y2); c.stroke();
+    }
+  }
+  c.restore();
+
+  drawRain(c, t, { intensity: 0.25 + bolt * 0.35, angle: 0.22, color: 'rgba(232,225,209,' });
+}
+
+// === SCENE 7 (28.55 - 36.00s): Living World Artifact — Animated Sumi-e Japan Map ===
+function sceneLivingMap(c, t) {
+  const u = invLerp(28.55, 36.00, t);
+  c.fillStyle = PAPER;
+  c.fillRect(0, 0, W, H);
+
+  // Subtle parchment map vignette wash
+  const bg = c.createRadialGradient(W * 0.5, H * 0.48, 120, W * 0.5, H * 0.48, 1100);
+  bg.addColorStop(0, '#EDE7D9');
+  bg.addColorStop(1, '#CFC5AE');
+  c.fillStyle = bg;
+  c.fillRect(0, 0, W, H);
+
+  // Subtle ocean wave engraving lines
+  c.save();
+  c.strokeStyle = 'rgba(58,53,46,0.11)';
+  c.lineWidth = 1.6;
+  for (let y = 120; y < H; y += 52) {
+    c.beginPath();
+    for (let x = 0; x <= W; x += 40) {
+      const wy = y + Math.sin(x * 0.015 + y * 0.03 + t * 0.4) * 5;
+      if (x === 0) c.moveTo(x, wy); else c.lineTo(x, wy);
+    }
+    c.stroke();
+  }
+  c.restore();
+
+  // Gentle cinematic camera push toward Kyoto
+  const z = lerp(1.02, 1.18, easeInOutCubic(u));
+  const fx = lerp(W * 0.48, W * 0.58, easeInOutCubic(u));
+  const fy = lerp(H * 0.48, H * 0.45, easeInOutCubic(u));
+  c.save();
+  c.translate(W / 2, H / 2);
+  c.scale(z, z);
+  c.translate(-fx, -fy);
+
+  // Detailed western-to-central Honshu silhouette (Chugoku -> Kansai/Kyoto -> Chubu/Noto -> Izu)
+  const honshu = [
+    [70, 1045], [105, 990], [168, 958], [238, 945], [295, 920], [362, 912],
+    [438, 892], [505, 868], [560, 825], [608, 765], [665, 718], [728, 672],
+    [775, 615], [810, 560], [858, 535], [902, 568], [945, 520], [992, 470],
+    [1060, 445], [1110, 535], [1065, 645], [1005, 728], [935, 780], [895, 845],
+    [840, 865], [805, 895], [765, 882], [725, 915], [685, 968], [648, 1022],
+    [605, 1052], [560, 1035], [538, 995], [492, 982], [445, 992], [392, 1005],
+    [332, 1022], [278, 1038], [220, 1058], [160, 1068], [112, 1085],
+  ];
+  // Shikoku island
+  const shikoku = [
+    [258, 1118], [308, 1092], [372, 1072], [435, 1072], [488, 1092],
+    [495, 1142], [448, 1178], [395, 1162], [342, 1192], [278, 1198], [242, 1162]
+  ];
+  // Kyushu eastern tip
+  const kyushu = [
+    [18, 1125], [88, 1115], [142, 1152], [168, 1218], [135, 1295], [75, 1345], [12, 1320]
+  ];
+
+  const drawLand = (pts) => {
+    c.beginPath();
+    c.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) {
+      const p0 = pts[i - 1], p1 = pts[i];
+      c.quadraticCurveTo(p0[0], p0[1], (p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2);
+    }
+    c.closePath();
+    c.fillStyle = '#DED5C0';
+    c.fill();
+    c.strokeStyle = INK_MID;
+    c.lineWidth = 4;
+    c.stroke();
+    // Inner coastal contour line
+    c.save();
+    c.strokeStyle = 'rgba(17,16,14,0.18)';
+    c.lineWidth = 1.6;
+    c.stroke();
+    c.restore();
+  };
+  drawLand(honshu);
+  drawLand(shikoku);
+  drawLand(kyushu);
+  // Lake Biwa (east of Kyoto)
+  c.save();
+  c.fillStyle = '#CFC5AE';
+  c.strokeStyle = 'rgba(58,53,46,0.55)';
+  c.lineWidth = 2;
+  c.beginPath(); c.ellipse(672, 838, 13, 28, 0.25, 0, Math.PI * 2); c.fill(); c.stroke();
+  c.restore();
+
+  // Brush mountain triangles along spine
+  const mtns = [[380,930],[450,895],[540,860],[645,785],[740,705],[830,615],[605,840],[715,795],[810,720]];
+  c.strokeStyle = 'rgba(58,53,46,0.52)';
+  c.lineWidth = 3;
+  for (const [mx, my] of mtns) {
+    c.beginPath();
+    c.moveTo(mx - 28, my + 16);
+    c.quadraticCurveTo(mx - 8, my - 10, mx, my - 24);
+    c.quadraticCurveTo(mx + 10, my - 10, mx + 28, my + 16);
+    c.stroke();
+  }
+
+  // City coordinates on map: Mimasaka -> Sekigahara -> Kyoto
+  const pts = [
+    { name: 'MIMASAKA', jp: '美作', x: 350, y: 970, stampT: 28.85 },
+    { name: 'SEKIGAHARA', jp: '関ヶ原', x: 760, y: 740, stampT: 30.80 },
+    { name: 'KYOTO', jp: '京都', x: 615, y: 845, stampT: 32.15 },
+  ];
+  // Wait — geographically Mimasaka (west) -> Kyoto (center) -> Sekigahara (east of Kyoto) or his arc Mimasaka -> Sekigahara -> back to Kyoto!
+  // Path draws organically in bleeding crimson ink!
+  const pathProg = easeInOutCubic(invLerp(29.0, 33.4, t));
+  const segs = [
+    { x0: 350, y0: 970, cx: 525, cy: 760, x1: 760, y1: 740 },
+    { x0: 760, y0: 740, cx: 705, cy: 845, x1: 615, y1: 845 },
+  ];
+  c.save();
+  c.strokeStyle = CRIMSON;
+  c.lineWidth = 7.5;
+  c.lineCap = 'round';
+  c.setLineDash([1200]);
+  c.lineDashOffset = 1200 * (1 - pathProg);
+  c.beginPath();
+  c.moveTo(segs[0].x0, segs[0].y0);
+  c.quadraticCurveTo(segs[0].cx, segs[0].cy, segs[0].x1, segs[0].y1);
+  c.quadraticCurveTo(segs[1].cx, segs[1].cy, segs[1].x1, segs[1].y1);
+  c.stroke();
+  c.restore();
+
+  // Animated Hanko seals & crisp labels popping cleanly on each spoken stop
+  for (const pt of pts) {
+    const a = smoothstep(invLerp(pt.stampT, pt.stampT + 0.5, t));
+    if (a <= 0.01) continue;
+    const pop = 1.0 + (1 - easeOutExpo(invLerp(pt.stampT, pt.stampT + 0.4, t))) * 0.45;
+    c.save();
+    c.translate(pt.x, pt.y);
+    c.scale(pop, pop);
+    drawHankoSeal(c, 0, 0, 44, pt.jp[0], a, -0.06);
+    c.restore();
+    // Clean minimal city label
+    c.save();
+    c.globalAlpha = a;
+    c.fillStyle = INK;
+    c.font = '800 32px Inter';
+    c.textAlign = 'center';
+    const ly = pt.name === 'SEKIGAHARA' ? pt.y - 44 : pt.y + 58;
+    c.fillText(pt.name, pt.x, ly);
+    c.font = '400 26px ShipporiMincho';
+    c.fillStyle = INK_MID;
+    c.fillText(pt.jp, pt.x, ly + 32);
+    c.restore();
+  }
+
+  // Quiet top title inside map space
+  c.save();
+  c.globalAlpha = smoothstep(invLerp(28.7, 29.4, t)) * 0.88;
+  c.fillStyle = INK;
+  c.font = '800 66px ShipporiMincho';
+  c.textAlign = 'center';
+  c.fillText('THE ROAD WEST', W * 0.52, 410);
+  c.restore();
+
+  c.restore();
+}
+
+// === SCENE 8 (35.95 - 47.35s): Infinite Manga Page #2 — Kyoto Rain Duel ===
+function scenePageKyoto(c, t) {
+  const ps = LAYOUT.pages.page_kyoto_duel.panels;
+  const { bass } = getAudio(t);
+  let cx, cy, z, activeIdx;
+
+  if (t < 40.05) {
+    // P0: 70 silhouetted samurai waiting in tall pampas grass — tight sweeping horizontal pan!
+    const u = easeInOutCubic(invLerp(35.95, 40.05, t));
+    cx = lerp(ps[0].x + 280, ps[0].x + ps[0].w - 280, u);
+    cy = ps[0].cy;
+    z = lerp(2.65, 2.38, u);
+    activeIdx = 0;
+  } else if (t < 43.15) {
+    // Quick whip down to P1: macro raindrop on wooden bokken tip!
+    const whip = easeOutExpo(invLerp(40.05, 40.60, t));
+    cx = lerp(ps[0].x + ps[0].w - 280, ps[1].cx, whip);
+    cy = lerp(ps[0].cy, ps[1].cy, whip);
+    z = lerp(2.38, 2.68, whip);
+    activeIdx = whip < 0.35 ? 0 : 1;
+  } else {
+    // Creeping slow push into P2: calm exhaling mouth & dropped shoulders!
+    const u = easeInOutCubic(invLerp(43.15, 47.35, t));
+    cx = lerp(ps[1].cx, ps[2].cx, easeOutExpo(clamp(u * 4.5)));
+    cy = lerp(ps[1].cy, ps[2].cy + 20, easeOutExpo(clamp(u * 4.0)));
+    z = lerp(2.40, 2.75, u);
+    activeIdx = u < 0.14 ? 1 : 2;
+  }
+
+  // Subtle heartbeat pulse zoom (audio-reactive!)
+  z += bass * 0.032;
+
+  const halfW = W / (2 * z), halfH = H / (2 * z);
+  cx = clamp(cx, halfW - 15, W - halfW + 15);
+  cy = clamp(cy, halfH - 15, H - halfH + 15);
+
+  drawInfinitePage(c, ASSETS.page_kyoto_duel, ps, cx, cy, z, activeIdx, {
+    dimOthers: 0.65,
+    lift: 1.024,
+  });
+
+  // === Signature Specular Blade Glint Sweep synced to Foley chime @ 40.90s ===
+  if (t >= 40.65 && t <= 41.35) {
+    const gu = invLerp(40.65, 41.35, t);
+    const gx = lerp(160, W - 120, easeOutQuart(gu));
+    const gy = lerp(1120, 740, easeOutQuart(gu));
+    c.save();
+    c.translate(gx, gy);
+    c.rotate(-0.68);
+    const grad = c.createLinearGradient(-120, 0, 120, 0);
+    grad.addColorStop(0, 'rgba(232,225,209,0)');
+    grad.addColorStop(0.5, `rgba(255,248,232,${Math.sin(Math.PI * gu) * 0.92})`);
+    grad.addColorStop(1, 'rgba(232,225,209,0)');
+    c.fillStyle = grad;
+    c.fillRect(-120, -260, 240, 520);
+    c.restore();
+  }
+
+  // Heavy torrential rain during confrontation (calms slightly as focus locks on quiet lips)
+  const rainInt = t < 43.2 ? 0.95 : lerp(0.88, 0.36, invLerp(43.2, 47.0, t));
+  drawRain(c, t, { intensity: rainInt, angle: 0.25, color: 'rgba(232,225,209,', minL: 0, maxL: 1, speedMul: 1.25 });
+
+  // Soft exhaled cold-rain breath vapor drifting upward from Musashi's lips on P2!
+  if (t > 44.2) {
+    const bu = invLerp(44.2, 47.3, t);
+    c.save();
+    const g = c.createRadialGradient(W * 0.45 - bu * 45, H * 0.56 - bu * 60, 10, W * 0.45 - bu * 45, H * 0.56 - bu * 60, 210 + bu * 90);
+    g.addColorStop(0, `rgba(232,225,209,${Math.sin(Math.PI * clamp(bu * 1.1)) * 0.32})`);
+    g.addColorStop(1, 'rgba(232,225,209,0)');
+    c.fillStyle = g;
+    c.beginPath(); c.arc(W * 0.45 - bu * 45, H * 0.56 - bu * 60, 300, 0, Math.PI * 2); c.fill();
+    c.restore();
+  }
+}
+
+// === SCENE 9 (47.35 - 48.30s): DEAD SILENCE FREEZE ANTICIPATION ===
+function sceneSilenceFreeze(c, t) {
+  // Hold near-still on calm lips, sinking slowly into obsidian tension with razor slash preview thread
+  scenePageKyoto(c, 47.25);
+  const u = invLerp(47.35, 48.30, t);
+  c.fillStyle = `rgba(17,16,14,${lerp(0.28, 0.72, smoothstep(u))})`;
+  c.fillRect(0, 0, W, H);
+
+  // Faint crimson hairline foreshadowing exact slash angle right before impact
+  if (u > 0.52) {
+    const lu = invLerp(0.52, 1.0, u);
+    c.save();
+    c.translate(W * 0.5, H * 0.52);
+    c.rotate(-0.66);
+    c.fillStyle = `rgba(184,32,30,${lu * 0.85})`;
+    c.fillRect(-750 * easeOutExpo(lu), -2, 1500 * easeOutExpo(lu), 4);
+    c.restore();
+  }
+}
+
+// === SCENE 10 (48.30 - 50.65s): CLIMAX STRIKE (Tension 10) -> Impact Frames -> 2.5D Hero #3 -> Dead Silence ===
+function sceneClimaxStrike(c, t) {
+  const dt = t - 48.30;
+  const { bass } = getAudio(t);
+
+  // 1) Authentic 3-frame high-contrast B&W Impact Flash + Radial Manga Speedlines (48.30 - 48.40s)
+  if (dt < 0.105) {
+    const frameIdx = Math.floor(dt * FPS);
+    const invert = frameIdx % 2 === 0;
+    c.fillStyle = invert ? INK : PAPER;
+    c.fillRect(0, 0, W, H);
+    // Bold dynamic samurai silhouette burst inside impact frame
+    c.save();
+    c.translate(W / 2, H / 2);
+    c.scale(1.16, 1.16);
+    if (invert) c.filter = 'invert(1) contrast(3.2)'; else c.filter = 'contrast(3.5)';
+    c.drawImage(ASSETS.strike_full, -W / 2, -H / 2, W, H);
+    c.filter = 'none';
+    c.restore();
+    // Procedural radial manga speedlines blasting outward!
+    const rng = mulberry32(800 + frameIdx * 17);
+    c.save();
+    c.translate(W * 0.50, H * 0.46);
+    c.strokeStyle = frameIdx === 1 ? CRIMSON : (invert ? PAPER : INK);
+    for (let i = 0; i < 64; i++) {
+      const ang = (i / 64) * Math.PI * 2 + (rng() - 0.5) * 0.04;
+      const r0 = 210 + rng() * 140;
+      const r1 = 1100;
+      c.lineWidth = 3 + rng() * 16;
+      c.beginPath();
+      c.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
+      c.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+      c.stroke();
+    }
+    c.restore();
+    return;
+  }
+
+  // 2) Audio-reactive damped-spring camera recoil + dramatic 2.5D hero slash + behind-character `斬`!
+  const recoilEnv = Math.exp(-dt * 4.8);
+  const shakeX = Math.sin(dt * 86) * 28 * recoilEnv * (0.4 + bass * 0.85);
+  const shakeY = Math.cos(dt * 72) * 22 * recoilEnv * (0.4 + bass * 0.85);
+  const u = invLerp(0.10, 2.35, dt);
+  const bgScale = lerp(1.14, 1.04, easeOutQuart(u));
+  const fgScale = lerp(1.24, 1.08, easeOutQuart(u));
+
+  // Background plate
+  c.save();
+  c.fillStyle = PAPER;
+  c.fillRect(0, 0, W, H);
+  c.translate(W / 2 + shakeX * 0.45, H / 2 + shakeY * 0.45);
+  c.scale(bgScale, bgScale);
+  c.drawImage(ASSETS.strike_bg, -W / 2, -H / 2, W, H);
+  c.restore();
+
+  // Selective arterial `#B8201E` crimson slash arc blooming behind & across arc!
+  const bloomA = (0.72 * Math.exp(-dt * 1.45) + 0.14) * clamp(dt * 6);
+  c.save();
+  c.translate(W * 0.50 + shakeX * 0.65, H * 0.46 + shakeY * 0.65);
+  c.rotate(-0.68);
+  const bgGlow = c.createRadialGradient(0, 0, 20, 0, 0, 680);
+  bgGlow.addColorStop(0, `rgba(184,32,30,${bloomA * 0.72})`);
+  bgGlow.addColorStop(0.55, `rgba(184,32,30,${bloomA * 0.25})`);
+  bgGlow.addColorStop(1, 'rgba(184,32,30,0)');
+  c.fillStyle = bgGlow;
+  c.beginPath(); c.ellipse(0, 0, 760, 220, 0, 0, Math.PI * 2); c.fill();
+  c.restore();
+
+  // Oversized Behind-The-Character Japanese SFX `斬` (SLASH) with 12fps ink-boil jitter!
+  const boil = Math.floor(t * 12);
+  const jx = Math.sin(boil * 19.3) * 6 * recoilEnv;
+  const jy = Math.cos(boil * 13.7) * 6 * recoilEnv;
+  c.save();
+  c.translate(W * 0.52 + jx + shakeX * 0.55, H * 0.29 + jy + shakeY * 0.55);
+  const sfxScale = lerp(1.22, 1.0, easeOutExpo(clamp(dt * 2.5)));
+  c.scale(sfxScale, sfxScale);
+  c.globalAlpha = 0.88 * lerp(1.0, 0.52, easeInOutCubic(invLerp(0.8, 2.35, dt)));
+  c.fillStyle = CRIMSON;
+  c.font = '800 560px ShipporiMincho';
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillText('斬', 0, 0);
+  c.restore();
+
+  // Foreground segmented Musashi slash popping OUT IN FRONT of `斬`!
+  c.save();
+  c.translate(W / 2 + shakeX, H / 2 + shakeY);
+  c.scale(fgScale, fgScale);
+  c.drawImage(ASSETS.strike_fg, -W / 2, -H / 2, W, H);
+  c.restore();
+
+  // Brief Katana Slash Split diagonal displaced overlay fading cleanly over 0.42s
+  if (dt < 0.42) {
+    const sp = easeOutExpo(invLerp(0.10, 0.42, dt));
+    const offset = (1 - sp) * 64;
+    c.save();
+    c.translate(W / 2, H / 2);
+    c.rotate(-0.68);
+    // Razor white-cream flash along the cut line
+    c.fillStyle = `rgba(255,248,232,${(1 - sp) * 0.92})`;
+    c.fillRect(-1400, -4 - (1 - sp) * 18, 2800, 8 + (1 - sp) * 36);
+    c.restore();
+    // Subtle crimson edge halo on peak impact
+    c.save();
+    c.globalCompositeOperation = 'screen';
+    c.globalAlpha = (1 - sp) * 0.35;
+    c.drawImage(ASSETS.strike_fg, -offset * 0.35, offset * 0.18, W, H);
+    c.restore();
+  }
+
+  // Suspended rain droplets slowing almost to dead stillness during silence hold!
+  const freeze = lerp(1.0, 0.08, smoothstep(invLerp(0.45, 1.0, dt)));
+  drawRain(c, t, { intensity: 0.48, angle: 0.25, color: 'rgba(232,225,209,', minL: 0.65, maxL: 1.0, freezeFactor: freeze });
+}
+
+// === SCENE 11 (50.65 - 58.95s): 2.5D Hero #4 — Serene Final Portrait ===
+function sceneStillnessFinal(c, t) {
+  const u = invLerp(50.65, 58.95, t);
+  const bgScale = lerp(1.02, 1.055, easeInOutCubic(u));
+  const fgScale = lerp(1.03, 1.095, easeInOutCubic(u));
+  const breath = Math.sin((t - 50.65) * 1.45) * 2.2;
+
+  c.fillStyle = PAPER;
+  c.fillRect(0, 0, W, H);
+
+  // Clean serene background plate
+  c.save();
+  c.translate(W / 2, H / 2 - u * 10);
+  c.scale(bgScale, bgScale);
+  c.drawImage(ASSETS.still_bg, -W / 2, -H / 2, W, H);
+  c.restore();
+
+  // Gentle pale drifting mist motes floating BEHIND him in calm empty washi sky
+  drawMist(c, t * 0.45, 'rgba(232,225,209,', 0.45, 120, 1200);
+
+  // Whisper brush kanji `無` (Stillness / Nothingness) resting gracefully high in open washi sky
+  const kA = smoothstep(invLerp(53.6, 55.2, t)) * 0.82;
+  if (kA > 0.01) {
+    c.save();
+    c.globalAlpha = kA;
+    c.fillStyle = INK;
+    c.font = '400 220px ShipporiMincho';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText('無', W * 0.5, 365 - u * 14);
+    c.restore();
+  }
+
+  // Foreground serene Musashi (ultra-clean ink, ZERO shake, gentle breathing)
+  c.save();
+  c.translate(W / 2, H / 2 + breath - u * 18);
+  c.scale(fgScale, fgScale);
+  c.drawImage(ASSETS.still_fg, -W / 2, -H / 2, W, H);
+  c.restore();
+
+  // Subtle pale moonlight shaft warming his cheek gently
+  const ray = c.createLinearGradient(0, 0, W * 0.65, H * 0.72);
+  ray.addColorStop(0, `rgba(255,250,235,${0.09 + 0.05 * Math.sin(u * Math.PI)})`);
+  ray.addColorStop(1, 'rgba(255,250,235,0)');
+  c.fillStyle = ray;
+  c.fillRect(0, 0, W, H);
+}
+
+// === SCENE 12 (58.95 - 60.00s): In-World Smash Cut to Obsidian #11100E (NO quote outro!) ===
+function sceneOutroSmash(c, t) {
+  c.fillStyle = INK;
+  c.fillRect(0, 0, W, H);
+  // One tiny fading crimson hanko seal appearing on wooden clack (59.15s) -> dissolves quietly
+  if (t >= 59.15) {
+    const u = invLerp(59.15, 59.95, t);
+    const a = (1 - smoothstep(u)) * 0.88;
+    drawHankoSeal(c, W * 0.5, H * 0.48, 72, '完', a, -0.04);
+  }
+}
+
+// === Subtle Sumi-e Crossfade Helper ===
+function drawTransitionBlend(t, tStart, tEnd, fnA, fnB) {
+  const u = smoothstep(invLerp(tStart, tEnd, t));
+  fnA(ctxA, t);
+  fnB(ctxB, t);
+  ctx.drawImage(bufA, 0, 0);
+  ctx.save();
+  ctx.globalAlpha = u;
+  ctx.drawImage(bufB, 0, 0);
+  ctx.restore();
+}
+
+// === Restrained Minimalist In-World Subtitles (Crisp, Mobile-Legible, ZERO Pill Boxes!) ===
+const DISPLAY_LINES = [
+  [0.60, 5.26, "Seventeen years old. Shaking in the mud outside Sekigahara."],
+  [5.75, 7.90, "Hands still wet with someone else’s blood."],
+  [9.00, 13.15, "His name was Takezō. Everyone called him a beast."],
+  [14.20, 18.11, "So he gave them one. Walking west to cut men down."],
+  [19.20, 20.85, "Invincible under the sun."],
+  [22.10, 27.58, "Like if he killed enough men, the noise in his chest would stop."],
+  [28.60, 36.07, "From Mimasaka to Kyoto — every sword sounded desperate. Heavy. Loud."],
+  [36.52, 37.46, "Then came the rain."],
+  [37.86, 43.32, "Seventy men in the tall grass. One wooden blade. Nowhere to run."],
+  [43.80, 46.97, "And right before he swung… his shoulders dropped."],
+  [50.80, 53.70, "When the noise stopped, the sword felt light."],
+  [54.40, 56.10, "Almost like holding nothing at all."],
+];
+
+function drawSubtitles(c, t) {
+  if (t >= 47.0 && t < 50.6) return;
+  if (t >= 58.6) return;
+  const line = DISPLAY_LINES.find(([s, e]) => t >= s - 0.1 && t <= e + 0.25);
+  if (!line) return;
+  const [s, e, text] = line;
+  const a = smoothstep(invLerp(s - 0.1, s + 0.18, t)) * (1 - smoothstep(invLerp(e - 0.05, e + 0.25, t)));
+  if (a <= 0.01) return;
+
+  // Clean ink on parchment for map; soft bottom atmospheric scrim + warm paper text everywhere else!
+  const isMap = (t >= 28.60 && t < 35.85);
+  c.save();
+  c.globalAlpha = a;
+  if (!isMap) {
+    const scrim = c.createLinearGradient(0, 1460, 0, 1920);
+    scrim.addColorStop(0, 'rgba(17,16,14,0)');
+    scrim.addColorStop(0.55, 'rgba(17,16,14,0.62)');
+    scrim.addColorStop(1, 'rgba(17,16,14,0.82)');
+    c.fillStyle = scrim;
+    c.fillRect(0, 1460, W, 460);
+  }
+  c.font = '600 37px Inter';
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+
+  // Wrap smoothly into max 2 clean balanced lines (mobile safe zone!)
+  const maxW = 860;
+  const words = text.split(' ');
+  const rows = [];
+  let cur = '';
+  for (const w of words) {
+    const test = cur ? cur + ' ' + w : w;
+    if (c.measureText(test).width > maxW && cur) {
+      rows.push(cur); cur = w;
+    } else cur = test;
+  }
+  if (cur) rows.push(cur);
+
+  const baseY = 1690 - (rows.length - 1) * 24;
+  c.shadowColor = isMap ? 'rgba(232,225,209,0.92)' : 'rgba(17,16,14,0.95)';
+  c.shadowBlur = isMap ? 12 : 16;
+  c.fillStyle = isMap ? INK : '#F3EDE1';
+  rows.forEach((r, i) => {
+    c.fillText(r, W / 2, baseY + i * 50);
+  });
+  c.restore();
+}
+
+// === Phase 7: Mandatory Unified Ink, Paper & Film Finishing Pass ===
+function applyFinishingPass(c, t) {
+  // 1) Organic 35mm film grain (5.5% intensity, shifted cleanly per frame)
+  const rng = mulberry32(Math.floor(t * FPS) * 7919 + 3);
+  const ox = Math.floor(rng() * 256), oy = Math.floor(rng() * 256);
+  c.save();
+  c.globalAlpha = 0.055;
+  c.globalCompositeOperation = 'overlay';
+  const pat = c.createPattern(grainCanvas, 'repeat');
+  c.translate(-ox, -oy);
+  c.fillStyle = pat;
+  c.fillRect(ox, oy, W, H);
+  c.restore();
+
+  // 2) Subtle unified washi mulberry paper fiber glue
+  c.save();
+  c.globalAlpha = 0.28;
+  c.drawImage(fiberCanvas, 0, 0);
+  c.restore();
+
+  // 3) Soft edge vignette (7% quiet, breathing tighter during tension 7-9)
+  const { bass } = getAudio(t);
+  const vigBase = (t > 35.5 && t < 48.3) ? 0.42 + bass * 0.14 : 0.24;
+  const v = c.createRadialGradient(W / 2, H / 2, 460, W / 2, H / 2, 1280);
+  v.addColorStop(0, 'rgba(17,16,14,0)');
+  v.addColorStop(1, `rgba(17,16,14,${vigBase})`);
+  c.fillStyle = v;
+  c.fillRect(0, 0, W, H);
+}
+
+// === MASTER TIMELINE DISPATCH ===
+function renderFrame(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.filter = 'none';
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+
+  if (t < 2.45) {
+    sceneRainCutaway(ctx, t);
+  } else if (t < 2.95) {
+    drawTransitionBlend(t, 2.45, 2.95, sceneRainCutaway, scenePageSekigahara);
+  } else if (t < 8.55) {
+    scenePageSekigahara(ctx, t);
+  } else if (t < 9.05) {
+    drawTransitionBlend(t, 8.55, 9.05, scenePageSekigahara, sceneHeroEyes);
+  } else if (t < 13.75) {
+    sceneHeroEyes(ctx, t);
+  } else if (t < 14.35) {
+    drawTransitionBlend(t, 13.75, 14.35, sceneHeroEyes, sceneHeroWalk);
+  } else if (t < 18.85) {
+    sceneHeroWalk(ctx, t);
+  } else if (t < 19.35) {
+    drawTransitionBlend(t, 18.85, 19.35, sceneHeroWalk, sceneInkBloom);
+  } else if (t < 21.95) {
+    sceneInkBloom(ctx, t);
+  } else if (t < 22.50) {
+    drawTransitionBlend(t, 21.95, 22.50, sceneInkBloom, sceneShadowTheater);
+  } else if (t < 28.25) {
+    sceneShadowTheater(ctx, t);
+  } else if (t < 28.90) {
+    drawTransitionBlend(t, 28.25, 28.90, sceneShadowTheater, sceneLivingMap);
+  } else if (t < 35.65) {
+    sceneLivingMap(ctx, t);
+  } else if (t < 36.20) {
+    drawTransitionBlend(t, 35.65, 36.20, sceneLivingMap, scenePageKyoto);
+  } else if (t < 47.35) {
+    scenePageKyoto(ctx, t);
+  } else if (t < 48.30) {
+    sceneSilenceFreeze(ctx, t);
+  } else if (t < 50.55) {
+    sceneClimaxStrike(ctx, t);
+  } else if (t < 51.45) {
+    drawTransitionBlend(t, 50.55, 51.45, sceneClimaxStrike, sceneStillnessFinal);
+  } else if (t < 58.95) {
+    sceneStillnessFinal(ctx, t);
+  } else {
+    sceneOutroSmash(ctx, t);
+  }
+
+  // Global finishing pass & crisp minimal subtitles
+  if (t < 58.95) {
+    applyFinishingPass(ctx, t);
+  }
+  drawSubtitles(ctx, t);
+}
+
+window.renderFrame = renderFrame;
+init();
+</script>
+</body>
+</html>
+hing pass & crisp minimal subtitles
+  if (t < 58.95) {
+    applyFinishingPass(ctx, t);
+  }
+  drawSubtitles(ctx, t);
+}
+
+window.renderFrame = renderFrame;
+init();
+</script>
+</body>
+</html>

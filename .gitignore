@@ -1,0 +1,13 @@
+out/*.mp4
+assets/audio/*.wav
+assets/audio/*.mp3
+assets/fonts/*.ttf
+assets/sliced/*_full.png
+assets/sliced/*_bg.png
+assets/sliced/*_fg.png
+assets/sliced/*_graded.png
+assets/panels/musashi_self_portrait.jpg
+qa/slice_hero_*.jpg
+qa/slice_polished_*.jpg
+__pycache__/
+*.pyc

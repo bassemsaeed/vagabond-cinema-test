@@ -1,0 +1,110 @@
+[
+  {
+    "id": "b01_hook",
+    "target_start": 0.6,
+    "duration": 4.66,
+    "end": 5.26,
+    "tension": 2,
+    "text": "Seventeen years old. Shaking in the mud outside Sekigahara.",
+    "wav": "/home/antigravity/vagabond_cinema/assets/audio/b01_hook.wav"
+  },
+  {
+    "id": "b02_hands",
+    "target_start": 5.75,
+    "duration": 2.154,
+    "end": 7.904,
+    "tension": 3,
+    "text": "Hands still wet with someone else's blood.",
+    "wav": "/home/antigravity/vagabond_cinema/assets/audio/b02_hands.wav"
+  },
+  {
+    "id": "b03_beast",
+    "target_start": 9.0,
+    "duration": 4.151,
+    "end": 13.151,
+    "tension": 4,
+    "text": "His name was Takezoh. And everyone in his village called him a beast.",
+    "wav": "/home/antigravity/vagabond_cinema/assets/audio/b03_beast.wav"
+  },
+  {
+    "id": "b04_west",
+    "target_start": 14.2,
+    "duration": 3.915,
+    "end": 18.115,
+    "tension": 4,
+    "text": "So he gave them one. He walked west, looking for men to cut down.",
+    "wav": "/home/antigravity/vagabond_cinema/assets/audio/b04_west.wav"
+  },
+  {
+    "id": "b05_title",
+    "target_start": 19.2,
+    "duration": 1.606,
+    "end": 20.806,
+    "tension": 5,
+    "text": "Invincible under the sun.",
+    "wav": "/home/antigravity/vagabond_cinema/assets/audio/b05_title.wav"
+  },
+  {
+    "id": "b06_noise",
+    "target_start": 22.1,
+    "duration": 5.484,
+    "end": 27.584,
+    "tension": 5,
+    "text": "He said it like a prayer. Like if he killed enough men, the noise in his chest would finally shut up.",
+    "wav": "/home/antigravity/vagabond_cinema/assets/audio/b06_noise.wav"
+  },
+  {
+    "id": "b07_road",
+    "target_start": 28.6,
+    "duration": 7.467,
+    "end": 36.067,
+    "tension": 6,
+    "text": "From Mimasaka to Kyoto, every sword he met sounded the same. Desperate. Heavy. Loud.",
+    "wav": "/home/antigravity/vagabond_cinema/assets/audio/b07_road.wav"
+  },
+  {
+    "id": "b08_rain",
+    "target_start": 36.52,
+    "duration": 0.938,
+    "end": 37.458,
+    "tension": 7,
+    "text": "Then came the rain.",
+    "wav": "/home/antigravity/vagabond_cinema/assets/audio/b08_rain.wav"
+  },
+  {
+    "id": "b09_seventy",
+    "target_start": 37.86,
+    "duration": 5.456,
+    "end": 43.316,
+    "tension": 8,
+    "text": "Seventy men waiting in the tall grass. One wooden blade. Nowhere left to run.",
+    "wav": "/home/antigravity/vagabond_cinema/assets/audio/b09_seventy.wav"
+  },
+  {
+    "id": "b10_drop",
+    "target_start": 43.8,
+    "duration": 3.173,
+    "end": 46.973,
+    "tension": 8,
+    "text": "And right before he swung... his shoulders dropped.",
+    "wav": "/home/antigravity/vagabond_cinema/assets/audio/b10_drop.wav"
+  },
+  {
+    "id": "b11_stillness",
+    "target_start": 50.8,
+    "duration": 2.862,
+    "end": 53.662,
+    "tension": 2,
+    "text": "When the noise stopped, the sword felt light.",
+    "wav": "/home/antigravity/vagabond_cinema/assets/audio/b11_stillness.wav"
+  },
+  {
+    "id": "b12_nothing",
+    "target_start": 54.4,
+    "duration": 1.509,
+    "end": 55.909,
+    "tension": 1,
+    "text": "Almost like holding nothing at all.",
+    "wav": "/home/antigravity/vagabond_cinema/assets/audio/b12_nothing.wav"
+  }
+]
